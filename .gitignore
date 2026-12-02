@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+.env
+.bridge_state/
+.bridge_tmp/
+bridge_downloads/
+*.part
+*.part.meta.json

@@ -1,0 +1,3 @@
+# Tunnel File Bridge runs 100% on Python 3.11+ standard library (zero required packages).
+# Optional speedup for Mode C (tar batching) on Python < 3.14:
+# zstandard>=0.22.0
