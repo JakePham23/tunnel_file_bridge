@@ -29,14 +29,7 @@ def atomic_replace(src: Path, dst: Path, retries: int = 8) -> None:
         try:
             os.replace(src, dst)
             return
-        except PermissionError as exc:
-            winerr = getattr(exc, "winerror", None)
-            if winerr in (5, 32) and attempt < retries - 1:
-                time.sleep(delay)
-                delay = min(delay * 2.0, 1.6)
-                continue
-            raise
-        except OSError as exc:
+        except (PermissionError, OSError) as exc:
             winerr = getattr(exc, "winerror", None)
             if winerr in (5, 32) and attempt < retries - 1:
                 time.sleep(delay)

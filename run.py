@@ -178,11 +178,11 @@ def run_host(
     tunnel_handle: TunnelHandle | None = None
     try:
         if tunnel_choice == "cloudflare":
-            print(f"\n[*] Đang mở Cloudflare Tunnel (--protocol http2) tới 127.0.0.1:{actual_port}...")
+            print(f"\n[*] Đang mở Cloudflare Tunnel (--protocol http2) tới 127.0.0.1:{actual_port}...", flush=True)
             tunnel_handle = start_cloudflare_tunnel(actual_port, protocol="http2")
             config.public_url = tunnel_handle.public_url
         elif tunnel_choice == "ngrok":
-            print(f"\n[*] Đang mở ngrok tunnel tới 127.0.0.1:{actual_port}...")
+            print(f"\n[*] Đang mở ngrok tunnel tới 127.0.0.1:{actual_port}...", flush=True)
             tunnel_handle = start_ngrok_tunnel(actual_port)
             config.public_url = tunnel_handle.public_url
         else:
@@ -191,22 +191,22 @@ def run_host(
         manifest = scan_source_manifest(root_dir, include_hashes=False)
         share_url = build_share_url(config.public_url, secret)
 
-        print("\n" + "=" * 72)
-        print(f"  SẴN SÀNG CHIA SẺ  |  {config.tunnel_provider.upper()} ({config.role})")
-        print("=" * 72)
-        print(f"  Thư mục   : {config.root_dir}")
-        print(f"  Hiện có   : {manifest['file_count']} file ({_fmt_bytes(manifest['total_bytes'])})")
-        print("-" * 72)
-        print("  COPY 1 DÒNG URL NÀY GỬI CHO MÁY KIA:")
-        print(f"\n    {share_url}\n")
-        print("-" * 72)
-        print("  Máy kia có thể:")
-        print("    - Dán thẳng URL vào trình duyệt (tự mở khóa, kéo-thả / tải ngay)")
-        print("    - Hoặc chạy `python3 run.py` -> chọn [2] -> dán URL để sync thư mục / file lớn")
+        print("\n" + "=" * 72, flush=True)
+        print(f"  SẴN SÀNG CHIA SẺ  |  {config.tunnel_provider.upper()} ({config.role})", flush=True)
+        print("=" * 72, flush=True)
+        print(f"  Thư mục   : {config.root_dir}", flush=True)
+        print(f"  Hiện có   : {manifest['file_count']} file ({_fmt_bytes(manifest['total_bytes'])})", flush=True)
+        print("-" * 72, flush=True)
+        print("  COPY 1 DÒNG URL NÀY GỬI CHO MÁY KIA:", flush=True)
+        print(f"\n    {share_url}\n", flush=True)
+        print("-" * 72, flush=True)
+        print("  Máy kia có thể:", flush=True)
+        print("    - Dán thẳng URL vào trình duyệt (tự mở khóa, kéo-thả / tải ngay)", flush=True)
+        print("    - Hoặc chạy `python3 run.py` -> chọn [2] -> dán URL để sync thư mục / file lớn", flush=True)
         if config.tunnel_provider == "ngrok":
-            print("  [!] Lưu ý ngrok Free: giới hạn 1 GB/tháng. File lớn hơn nên host bằng cloudflared.")
-        print("=" * 72)
-        print("  Nhấn Ctrl+C để dừng.\n")
+            print("  [!] Lưu ý ngrok Free: giới hạn 1 GB/tháng. File lớn hơn nên host bằng cloudflared.", flush=True)
+        print("=" * 72, flush=True)
+        print("  Nhấn Ctrl+C để dừng.\n", flush=True)
 
         stop_event = threading.Event()
 
@@ -236,7 +236,13 @@ def _print_remote_files(files: list[dict[str, Any]]) -> None:
         print(f"    [{idx:2d}] {f['rel_path']}  ({_fmt_bytes(int(f['size']))})")
 
 
-def run_connect(raw_url: str | None = None, secret_opt: str | None = None) -> int:
+def run_connect(
+    raw_url: str | None = None,
+    secret_opt: str | None = None,
+    ca_bundle: str | None = None,
+    insecure: bool = False,
+    use_post_chunks: bool = False,
+) -> int:
     """Connect to a Host Share URL and provide an interactive transfer menu."""
     if not raw_url:
         raw_url = _prompt_non_empty("\nDán Share URL từ máy Host: ")
@@ -247,7 +253,12 @@ def run_connect(raw_url: str | None = None, secret_opt: str | None = None) -> in
         secret = _prompt_non_empty("Nhập key (BRIDGE_SECRET): ")
 
     print(f"\n[*] Đang kết nối tới {peer_url} ...")
-    client = BridgeClient(peer_url)
+    client = BridgeClient(
+        peer_url,
+        ca_bundle=ca_bundle,
+        insecure=insecure,
+        use_post_chunks=use_post_chunks,
+    )
     local_role = detect_opposite_role(client)
     local_cfg = NodeConfig(
         role=local_role,
@@ -384,6 +395,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--port", type=int, default=8765, help="Port local (mặc định: 8765)")
     parser.add_argument("--secret", default=None, help="Đặt mật khẩu tùy chọn (mặc định: tự sinh)")
+    parser.add_argument("--ca-bundle", default=None, help="Đường dẫn file PEM Root CA công ty (khi có SSL MITM)")
+    parser.add_argument("--insecure", action="store_true", help="Bỏ qua kiểm tra TLS cert (chỉ dùng khi debug proxy nội bộ)")
+    parser.add_argument("--use-post-chunks", action="store_true", help="Gửi chunk bằng POST thay cho PUT để vượt proxy chặn PUT")
     return parser
 
 
@@ -406,7 +420,12 @@ def main(argv: list[str] | None = None) -> int:
                     interactive=True,
                 )
             if mode == "2":
-                return run_connect(secret_opt=args.secret)
+                return run_connect(
+                    secret_opt=args.secret,
+                    ca_bundle=args.ca_bundle,
+                    insecure=args.insecure,
+                    use_post_chunks=args.use_post_chunks,
+                )
             print("[!] Vui lòng chọn 1 hoặc 2.")
             return 1
 
@@ -420,9 +439,21 @@ def main(argv: list[str] | None = None) -> int:
                 interactive=(args.extra is None),
             )
         if target.lower() == "connect":
-            return run_connect(raw_url=args.extra, secret_opt=args.secret)
+            return run_connect(
+                raw_url=args.extra,
+                secret_opt=args.secret,
+                ca_bundle=args.ca_bundle,
+                insecure=args.insecure,
+                use_post_chunks=args.use_post_chunks,
+            )
         if _looks_like_share_input(target):
-            return run_connect(raw_url=target, secret_opt=args.secret)
+            return run_connect(
+                raw_url=target,
+                secret_opt=args.secret,
+                ca_bundle=args.ca_bundle,
+                insecure=args.insecure,
+                use_post_chunks=args.use_post_chunks,
+            )
 
         # Fallback: treat target as a directory path for Host mode
         return run_host(

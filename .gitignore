@@ -8,5 +8,6 @@ venv/
 .bridge_state/
 .bridge_tmp/
 bridge_downloads/
+shared/
 *.part
 *.part.meta.json

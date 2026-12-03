@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import sys
 import tarfile
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ BRIDGE_ROOT = Path(__file__).resolve().parents[1]
 if str(BRIDGE_ROOT) not in sys.path:
     sys.path.insert(0, str(BRIDGE_ROOT))
 
+from bridge.client import build_proxy_tunnel_headers
 from bridge.manifest import diff_manifests, scan_source_manifest
 from bridge.security import (
     ReplayCache,
@@ -55,6 +57,14 @@ def test_hmac_and_replay_and_invite_token() -> None:
     assert decoded["url"] == "https://demo.trycloudflare.com"
     assert "secret" not in decoded
     assert len(decoded["secret_hint"]) == 8
+
+
+def test_proxy_authorization_header_builder() -> None:
+    parsed = urllib.parse.urlparse("http://alice:p%40ssword@corp-proxy:8080")
+    hdrs = build_proxy_tunnel_headers(parsed)
+    assert hdrs["Proxy-Authorization"].startswith("Basic ")
+    no_auth = urllib.parse.urlparse("http://corp-proxy:8080")
+    assert build_proxy_tunnel_headers(no_auth) == {}
 
 
 def test_path_traversal_and_tar_slip_blocked(tmp_path: Path) -> None:

@@ -1,7 +1,8 @@
-"""Thread-local HTTP/1.1 pooled client for mutual handshake, chunked push, Range pull, and delta sync."""
+"""Thread-local HTTP/1.1 pooled client with corporate proxy auth, CA bundle, and POST chunk fallback."""
 
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import http.client
@@ -10,6 +11,7 @@ import math
 import os
 import random
 import secrets
+import ssl
 import threading
 import time
 import urllib.parse
@@ -24,6 +26,7 @@ from .config import (
     MAX_WORKERS,
     TAR_BATCH_MAX_BYTES,
     NodeConfig,
+    detect_capabilities,
 )
 from .manifest import diff_manifests, scan_source_manifest, sha256_file, summarize_manifest
 from .security import safe_resolve_path, sign_payload, verify_payload_signature
@@ -52,10 +55,39 @@ def _proxy_for_url(parsed: urllib.parse.ParseResult) -> str | None:
     return os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
 
 
-class _ThreadLocalPool:
-    """Per-thread HTTP/HTTPS keep-alive connection pool with corporate proxy support."""
+def build_proxy_tunnel_headers(proxy_parsed: urllib.parse.ParseResult) -> dict[str, str]:
+    """Build Proxy-Authorization header if proxy URL contains user:password credentials."""
+    if proxy_parsed.username is None:
+        return {}
+    user = urllib.parse.unquote(proxy_parsed.username)
+    password = urllib.parse.unquote(proxy_parsed.password or "")
+    token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    return {"Proxy-Authorization": f"Basic {token}"}
 
-    def __init__(self, base_url: str, timeout: float = 60.0) -> None:
+
+def build_ssl_context(ca_bundle: str | None = None, insecure: bool = False) -> ssl.SSLContext:
+    """Build an SSLContext honoring custom corporate CA bundles (or SSL_CERT_FILE)."""
+    if insecure:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    ca_path = ca_bundle or os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+    if ca_path:
+        return ssl.create_default_context(cafile=ca_path)
+    return ssl.create_default_context()
+
+
+class _ThreadLocalPool:
+    """Per-thread HTTP/HTTPS keep-alive connection pool with corporate proxy & CA support."""
+
+    def __init__(
+        self,
+        base_url: str,
+        timeout: float = 60.0,
+        ca_bundle: str | None = None,
+        insecure: bool = False,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.parsed = urllib.parse.urlparse(self.base_url)
         if self.parsed.scheme not in ("http", "https") or not self.parsed.netloc:
@@ -63,6 +95,7 @@ class _ThreadLocalPool:
         self.timeout = timeout
         self._local = threading.local()
         self._proxy_url = _proxy_for_url(self.parsed)
+        self._ssl_ctx = build_ssl_context(ca_bundle=ca_bundle, insecure=insecure)
 
     def _new_conn(self) -> http.client.HTTPConnection:
         target_host = self.parsed.hostname or "127.0.0.1"
@@ -72,16 +105,21 @@ class _ThreadLocalPool:
             p = urllib.parse.urlparse(self._proxy_url)
             proxy_host = p.hostname or "127.0.0.1"
             proxy_port = p.port or (443 if p.scheme == "https" else 8080)
+            tunnel_headers = build_proxy_tunnel_headers(p)
             if self.parsed.scheme == "https":
-                conn = http.client.HTTPSConnection(proxy_host, proxy_port, timeout=self.timeout)
-                conn.set_tunnel(target_host, target_port)
+                conn = http.client.HTTPSConnection(
+                    proxy_host, proxy_port, timeout=self.timeout, context=self._ssl_ctx
+                )
+                conn.set_tunnel(target_host, target_port, headers=tunnel_headers or None)
                 return conn
             conn = http.client.HTTPConnection(proxy_host, proxy_port, timeout=self.timeout)
-            conn.set_tunnel(target_host, target_port)
+            conn.set_tunnel(target_host, target_port, headers=tunnel_headers or None)
             return conn
 
         if self.parsed.scheme == "https":
-            return http.client.HTTPSConnection(target_host, target_port, timeout=self.timeout)
+            return http.client.HTTPSConnection(
+                target_host, target_port, timeout=self.timeout, context=self._ssl_ctx
+            )
         return http.client.HTTPConnection(target_host, target_port, timeout=self.timeout)
 
     def get_conn(self) -> http.client.HTTPConnection:
@@ -104,10 +142,21 @@ class _ThreadLocalPool:
 class BridgeClient:
     """Client for mutual peer identification and high-throughput verified transfers."""
 
-    def __init__(self, peer_url: str, timeout: float = 60.0, max_retries: int = 5) -> None:
+    def __init__(
+        self,
+        peer_url: str,
+        timeout: float = 60.0,
+        max_retries: int = 5,
+        ca_bundle: str | None = None,
+        insecure: bool = False,
+        use_post_chunks: bool = False,
+    ) -> None:
         self.peer_url = peer_url.rstrip("/")
-        self.pool = _ThreadLocalPool(self.peer_url, timeout=timeout)
+        self.pool = _ThreadLocalPool(
+            self.peer_url, timeout=timeout, ca_bundle=ca_bundle, insecure=insecure
+        )
         self.max_retries = max_retries
+        self.use_post_chunks = use_post_chunks
         self.session_token: str | None = None
         self.peer_info: dict[str, Any] = {}
 
@@ -266,6 +315,7 @@ class BridgeClient:
         total_chunks = int(init_data["total_chunks"])
         existing = set(int(i) for i in init_data.get("existing_chunks", []))
         missing = [i for i in range(total_chunks) if i not in existing]
+        chunk_method = "POST" if self.use_post_chunks else "PUT"
 
         bytes_done = sum(
             (total_size - i * eff_chunk) if i == total_chunks - 1 else eff_chunk for i in existing
@@ -282,7 +332,7 @@ class BridgeClient:
                 data = f.read(length)
             chunk_sha = hashlib.sha256(data).hexdigest()
             put_st, _, raw = self.request(
-                "PUT",
+                chunk_method,
                 f"/api/v1/uploads/{upload_id}/chunks/{idx}",
                 body=data,
                 headers={
@@ -291,7 +341,9 @@ class BridgeClient:
                 },
             )
             if put_st != 200:
-                raise BridgeClientError(f"Chunk {idx} upload failed ({put_st}): {raw.decode('utf-8', 'replace')}")
+                raise BridgeClientError(
+                    f"Chunk {idx} upload ({chunk_method}) failed ({put_st}): {raw.decode('utf-8', 'replace')}"
+                )
             with prog_lock:
                 nonlocal bytes_done
                 bytes_done += len(data)
@@ -515,8 +567,6 @@ class BridgeClient:
             }
 
         peer_caps = set(self.peer_info.get("capabilities", []))
-        from .config import detect_capabilities
-
         local_caps = set(detect_capabilities())
         compression = "zstd" if ("tar_zstd" in peer_caps and "tar_zstd" in local_caps) else "gzip"
 

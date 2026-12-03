@@ -99,7 +99,7 @@ def has_zstandard() -> bool:
 
 def detect_capabilities() -> list[str]:
     """Advertise transfer and compression capabilities supported by this node."""
-    caps = ["chunk_push", "range_pull", "delta_sync", "tar_gzip", "webui", "raw_curl"]
+    caps = ["chunk_push", "post_chunks", "range_pull", "delta_sync", "tar_gzip", "webui", "raw_curl"]
     if has_zstandard():
         caps.append("tar_zstd")
     return caps

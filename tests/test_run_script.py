@@ -106,6 +106,22 @@ class TestShareUrlAndHelpers(unittest.TestCase):
         self.assertIn("window.location.hash", html_text)
         self.assertIn("history.replaceState", html_text)
         self.assertIn('e.key === "Enter"', html_text)
+        self.assertIn('method: "POST"', html_text)
+
+    def test_run_parser_proxy_flags(self) -> None:
+        parser = run_script.build_parser()
+        parsed = parser.parse_args(
+            [
+                "https://demo.trycloudflare.com/#key=abc",
+                "--use-post-chunks",
+                "--ca-bundle",
+                "/tmp/corp-ca.pem",
+                "--insecure",
+            ]
+        )
+        self.assertTrue(parsed.use_post_chunks)
+        self.assertEqual(parsed.ca_bundle, "/tmp/corp-ca.pem")
+        self.assertTrue(parsed.insecure)
 
 
 class TestRunLoopbackE2E(unittest.TestCase):
@@ -145,7 +161,8 @@ class TestRunLoopbackE2E(unittest.TestCase):
                 client.pull_file("hello.bin", pulled, chunk_size=32 * 1024, workers=2)
                 self.assertEqual(sha256_file(pulled), sha256_file(sample))
 
-                # Push file
+                # Push file using POST chunks
+                client.use_post_chunks = True
                 upload_src = client_dir / "upload.txt"
                 upload_src.write_text("from-client-via-share-url", encoding="utf-8")
                 client.push_file(upload_src, "nested/upload.txt", chunk_size=32 * 1024, workers=2)

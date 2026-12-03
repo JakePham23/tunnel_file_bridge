@@ -16,7 +16,7 @@ from typing import Any
 
 from .client import BridgeClient
 from .config import DEFAULT_CHUNK_SIZE, DEFAULT_WORKERS, NodeConfig, detect_capabilities
-from .manifest import diff_manifests, scan_source_manifest, summarize_manifest
+from .manifest import diff_manifests, scan_source_manifest
 from .security import build_share_url, decode_invite_token, encode_invite_token, parse_share_input, secret_fingerprint
 from .server import BridgeHTTPServer
 from .tunnels import TunnelHandle, start_cloudflare_tunnel, start_ngrok_tunnel
@@ -94,7 +94,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     tunnel_handle: TunnelHandle | None = None
     try:
         if tunnel_choice == "cloudflare":
-            print(f"[*] Đang mở Cloudflare Tunnel (--protocol {args.cf_protocol}) tới 127.0.0.1:{actual_port}...")
+            print(
+                f"[*] Đang mở Cloudflare Tunnel (--protocol {args.cf_protocol}) tới 127.0.0.1:{actual_port}...",
+                flush=True,
+            )
             tunnel_handle = start_cloudflare_tunnel(
                 actual_port,
                 protocol=args.cf_protocol,
@@ -103,7 +106,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             )
             config.public_url = tunnel_handle.public_url
         elif tunnel_choice == "ngrok":
-            print(f"[*] Đang mở ngrok HTTP tunnel tới 127.0.0.1:{actual_port}...")
+            print(f"[*] Đang mở ngrok HTTP tunnel tới 127.0.0.1:{actual_port}...", flush=True)
             tunnel_handle = start_ngrok_tunnel(actual_port, domain=args.ngrok_domain)
             config.public_url = tunnel_handle.public_url
         else:
@@ -122,29 +125,30 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         share_url = build_share_url(config.public_url, secret)
         peer_role = "outer" if config.role == "inner" else "inner"
 
-        print("\n" + "=" * 72)
-        print(f"  TUNNEL FILE BRIDGE READY  |  ROLE: {config.role.upper()} ({config.tunnel_provider})")
-        print("=" * 72)
-        print(f"  Node ID        : {config.node_id}")
-        print(f"  Public URL     : {config.public_url}")
-        print(f"  Share URL      : {share_url}")
-        print(f"  Local Dir      : {config.root_dir}")
+        print("\n" + "=" * 72, flush=True)
+        print(f"  TUNNEL FILE BRIDGE READY  |  ROLE: {config.role.upper()} ({config.tunnel_provider})", flush=True)
+        print("=" * 72, flush=True)
+        print(f"  Node ID        : {config.node_id}", flush=True)
+        print(f"  Public URL     : {config.public_url}", flush=True)
+        print(f"  Share URL      : {share_url}", flush=True)
+        print(f"  Local Dir      : {config.root_dir}", flush=True)
         print(
             f"  Source Profile : {manifest['source_profile']} ({manifest['file_count']} files, "
-            f"{_fmt_bytes(manifest['total_bytes'])}, mode={manifest['recommended_mode']})"
+            f"{_fmt_bytes(manifest['total_bytes'])}, mode={manifest['recommended_mode']})",
+            flush=True,
         )
-        print(f"  Manifest Hash  : {manifest['manifest_hash'][:16]}...")
-        print(f"  BRIDGE_SECRET  : {secret}")
-        print(f"  Invite Token   : {invite}")
+        print(f"  Manifest Hash  : {manifest['manifest_hash'][:16]}...", flush=True)
+        print(f"  BRIDGE_SECRET  : {secret}", flush=True)
+        print(f"  Invite Token   : {invite}", flush=True)
         if config.tunnel_provider == "ngrok":
-            print("  [!] Lưu ý ngrok Free: giới hạn egress 1 GB/tháng. File > 1 GB nên kéo/đẩy qua Cloudflare của máy trong.")
-        print("-" * 72)
-        print("  Cách nhanh trên máy đối tác (1 dòng):")
-        print(f"    python3 run.py \"{share_url}\"")
-        print("  Hoặc dùng CLI đầy đủ:")
-        print(f"    python3 bridge_cli.py sync --invite \"{invite}\" --role {peer_role} --secret \"{secret}\" --dir ./sync_dir --direction pull")
-        print("=" * 72)
-        print("  Nhấn Ctrl+C để dừng.\n")
+            print("  [!] Lưu ý ngrok Free: giới hạn egress 1 GB/tháng. File > 1 GB nên dùng Cloudflare.", flush=True)
+        print("-" * 72, flush=True)
+        print("  Cách nhanh trên máy đối tác (1 dòng):", flush=True)
+        print(f"    python3 run.py \"{share_url}\"", flush=True)
+        print("  Hoặc dùng CLI đầy đủ:", flush=True)
+        print(f"    python3 bridge_cli.py sync --invite \"{invite}\" --role {peer_role} --secret \"{secret}\" --dir ./sync_dir --direction pull", flush=True)
+        print("=" * 72, flush=True)
+        print("  Nhấn Ctrl+C để dừng.\n", flush=True)
 
         stop_event = threading.Event()
 
@@ -173,7 +177,12 @@ def _connect_and_handshake(args: argparse.Namespace, local_dir: Path) -> tuple[N
         secret=secret,
         allow_same_role=getattr(args, "allow_same_role", False),
     )
-    client = BridgeClient(peer_url)
+    client = BridgeClient(
+        peer_url,
+        ca_bundle=getattr(args, "ca_bundle", None),
+        insecure=getattr(args, "insecure", False),
+        use_post_chunks=getattr(args, "use_post_chunks", False),
+    )
     peer_resp = client.handshake(local_cfg, include_manifest=True)
     return local_cfg, client, peer_resp
 
@@ -279,17 +288,19 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     cf = shutil.which("cloudflared")
     ng = shutil.which("ngrok")
-    print(f"cloudflared  : {cf or 'NOT FOUND (cần trên Máy trong)'}")
-    print(f"ngrok        : {ng or 'NOT FOUND (tùy chọn trên Máy ngoài)'}")
+    print(f"cloudflared  : {cf or 'NOT FOUND (chỉ cần trên máy mở Cloudflare Tunnel)'}")
+    print(f"ngrok        : {ng or 'NOT FOUND (tùy chọn trên máy mở ngrok)'}")
 
     http_p = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
     https_p = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
     no_p = os.environ.get("NO_PROXY") or os.environ.get("no_proxy")
+    ssl_cert = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
     print(f"HTTP_PROXY   : {http_p or '(unset)'}")
     print(f"HTTPS_PROXY  : {https_p or '(unset)'}")
     print(f"NO_PROXY     : {no_p or '(unset)'}")
+    print(f"SSL_CERT_FILE: {ssl_cert or '(unset)'}")
     if http_p or https_p:
-        print("  [TIP] Phát hiện proxy công ty: tool sẽ tự dùng '--protocol http2' và thêm '127.0.0.1,localhost' vào NO_PROXY.")
+        print("  [TIP] Phát hiện proxy công ty: nếu proxy chặn PUT, thêm --use-post-chunks hoặc dùng WebUI.")
     return 0
 
 
@@ -320,6 +331,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--role", required=True, choices=("inner", "outer"))
         p.add_argument("--secret", default=None, help="BRIDGE_SECRET chia sẻ giữa 2 máy")
         p.add_argument("--allow-same-role", action="store_true")
+        p.add_argument("--ca-bundle", default=None, help="Đường dẫn file PEM Root CA công ty (khi có SSL MITM)")
+        p.add_argument("--insecure", action="store_true", help="Bỏ qua kiểm tra TLS cert (chỉ dùng khi debug proxy nội bộ)")
+        p.add_argument("--use-post-chunks", action="store_true", help="Gửi chunk bằng POST thay cho PUT để vượt proxy chặn PUT")
 
     p_hs = sub.add_parser("handshake", help="Kiểm tra kết nối, xác thực 2 chiều và nhận diện source")
     _add_peer_args(p_hs)

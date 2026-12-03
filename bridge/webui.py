@@ -74,9 +74,9 @@ def render_webui_html(node_info: dict[str, Any]) -> bytes:
   </div>
 
   <div class="card">
-    <h3 style="margin-top:0;">1. Upload File Nhanh (Chunked 8 MiB + SHA-256)</h3>
+    <h3 style="margin-top:0;">1. Upload File Nhanh (Chunked 8 MiB POST + SHA-256)</h3>
     <div id="dropzone" class="dropzone" onclick="document.getElementById('fileInput').click()">
-      Kéo &amp; thả file vào đây hoặc bấm để chọn file (vượt qua giới hạn 100MB Cloudflare)
+      Kéo &amp; thả file vào đây hoặc bấm để chọn file (vượt qua giới hạn 100MB Cloudflare &amp; proxy chặn PUT)
       <input id="fileInput" type="file" multiple style="display:none" />
     </div>
     <div id="uploadList" style="margin-top:12px; display:grid; gap:10px;"></div>
@@ -200,13 +200,13 @@ async function uploadFile(file) {{
       const end = Math.min(file.size, start + CHUNK_SIZE);
       const sliceBuf = await file.slice(start, end).arrayBuffer();
       const chunkSha = await sha256Hex(sliceBuf);
-      statusEl.textContent = `Đang gửi chunk ${{i + 1}}/${{totalChunks}}...`;
-      const putRes = await fetch(`/api/v1/uploads/${{initData.upload_id}}/chunks/${{i}}`, {{
-        method: "PUT",
-        headers: headers({{ "X-Chunk-SHA256": chunkSha }}),
+      statusEl.textContent = `Đang gửi chunk ${{i + 1}}/${{totalChunks}} (POST)...`;
+      const postRes = await fetch(`/api/v1/uploads/${{initData.upload_id}}/chunks/${{i}}`, {{
+        method: "POST",
+        headers: headers({{ "X-Chunk-SHA256": chunkSha, "Content-Type": "application/octet-stream" }}),
         body: sliceBuf
       }});
-      if (!putRes.ok) throw new Error(`Chunk ${{i}} lỗi: ${{putRes.status}}`);
+      if (!postRes.ok) throw new Error(`Chunk ${{i}} lỗi: ${{postRes.status}}`);
       done++;
       progEl.value = (done / totalChunks) * 100;
     }}

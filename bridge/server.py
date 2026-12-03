@@ -1,4 +1,4 @@
-"""HTTP/1.1 ThreadingHTTPServer implementing handshake, chunked push, Range pull, and delta tar sync."""
+"""HTTP/1.1 ThreadingHTTPServer implementing handshake, chunked push (PUT/POST), Range pull, and delta tar sync."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
 
 class BridgeRequestHandler(BaseHTTPRequestHandler):
-    """HTTP/1.1 request handler with strict Content-Length and CORS/ngrok support."""
+    """HTTP/1.1 request handler with strict Content-Length and CORS/ngrok/proxy support."""
 
     protocol_version = "HTTP/1.1"
     server: BridgeHTTPServer
@@ -173,6 +173,20 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized_or_expired_token"})
             return None
         return claims
+
+    def _handle_chunk_upload(self, upload_id: str, idx_str: str) -> None:
+        try:
+            idx = int(idx_str)
+            chunk_data = self._read_body(max_bytes=MAX_CLOUDFLARE_CHUNK_SIZE)
+            expected_sha = self.headers.get("X-Chunk-SHA256") or ""
+            res = self.server.uploads.save_chunk(upload_id, idx, chunk_data, expected_sha)
+            self._send_json(HTTPStatus.OK, res)
+        except FileNotFoundError:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown_upload_id"})
+        except ValueError as exc:
+            msg = str(exc)
+            code = HTTPStatus.UNPROCESSABLE_ENTITY if "checksum" in msg else HTTPStatus.BAD_REQUEST
+            self._send_json(code, {"error": msg})
 
     def do_OPTIONS(self) -> None:
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -421,6 +435,13 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         if not self._require_auth(query):
             return
 
+        # Support POST /api/v1/uploads/{upload_id}/chunks/{idx} for proxies blocking PUT
+        if path.startswith("/api/v1/uploads/") and "/chunks/" in path:
+            parts = path.split("/")
+            if len(parts) == 7 and parts[5] == "chunks":
+                self._handle_chunk_upload(parts[4], parts[6])
+                return
+
         if path == "/api/v1/uploads/init":
             try:
                 body = self._read_json_body()
@@ -501,19 +522,7 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/v1/uploads/") and "/chunks/" in path:
             parts = path.split("/")
             if len(parts) == 7 and parts[5] == "chunks":
-                upload_id = parts[4]
-                try:
-                    idx = int(parts[6])
-                    chunk_data = self._read_body(max_bytes=MAX_CLOUDFLARE_CHUNK_SIZE)
-                    expected_sha = self.headers.get("X-Chunk-SHA256") or ""
-                    res = self.server.uploads.save_chunk(upload_id, idx, chunk_data, expected_sha)
-                    self._send_json(HTTPStatus.OK, res)
-                except FileNotFoundError:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown_upload_id"})
-                except ValueError as exc:
-                    msg = str(exc)
-                    code = HTTPStatus.UNPROCESSABLE_ENTITY if "checksum" in msg else HTTPStatus.BAD_REQUEST
-                    self._send_json(code, {"error": msg})
+                self._handle_chunk_upload(parts[4], parts[6])
                 return
 
         # PUT /api/v1/raw/{rel_path} (single-shot curl -T helper <= 64 MiB)

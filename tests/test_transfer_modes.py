@@ -130,6 +130,54 @@ def test_mode_a_chunked_push_corruption_resume_and_empty_file(bridge_pair) -> No
     assert (inner_dir / "empty.txt").read_bytes() == b""
 
 
+def test_mode_a_post_chunk_fallback_and_resume(bridge_pair) -> None:
+    inner_dir, outer_dir, _, outer_cfg, _, client = bridge_pair
+    client.use_post_chunks = True
+    client.handshake(outer_cfg)
+
+    payload = os.urandom(2 * 1024 * 1024 + 512 * 1024)
+    src_file = outer_dir / "post_artifact.bin"
+    src_file.write_bytes(payload)
+    file_sha = sha256_file(src_file)
+    chunk_size = 512 * 1024
+
+    st, init_res = client.request_json(
+        "POST",
+        "/api/v1/uploads/init",
+        payload={
+            "rel_path": "nested/post_artifact.bin",
+            "total_size": len(payload),
+            "file_sha256": file_sha,
+            "chunk_size": chunk_size,
+        },
+    )
+    assert st == 200
+    uid = init_res["upload_id"]
+
+    bad_st, _, _ = client.request(
+        "POST",
+        f"/api/v1/uploads/{uid}/chunks/0",
+        body=payload[:chunk_size],
+        headers={"X-Chunk-SHA256": "0" * 64},
+    )
+    assert bad_st == 422
+
+    part = payload[:chunk_size]
+    ok_st, _, _ = client.request(
+        "POST",
+        f"/api/v1/uploads/{uid}/chunks/0",
+        body=part,
+        headers={"X-Chunk-SHA256": hashlib.sha256(part).hexdigest()},
+    )
+    assert ok_st == 200
+
+    res = client.push_file(src_file, "nested/post_artifact.bin", chunk_size=chunk_size, workers=4)
+    assert res["verified"] is True
+    assert res["resumed_chunks"] == 1
+    assert res["sha256"] == file_sha
+    assert sha256_file(inner_dir / "nested" / "post_artifact.bin") == file_sha
+
+
 def test_mode_b_range_pull_resume_and_416(bridge_pair) -> None:
     inner_dir, outer_dir, _, outer_cfg, _, client = bridge_pair
     client.handshake(outer_cfg)

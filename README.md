@@ -75,7 +75,7 @@ Mặc định tool bỏ qua `.git`, `node_modules`, `__pycache__`, `.venv`, `ven
 
 | Tính năng | Cơ chế xử lý trong `tunnel_file_bridge` |
 |---|---|
-| **Vượt giới hạn 100 MB của Cloudflare** | Tự cắt chunk **8 MiB** (tối đa **32 MiB**), gửi song song 4-16 luồng (`<= 16`, an toàn dưới ngưỡng 200 in-flight requests). |
+| **Vượt giới hạn 100 MB & proxy chặn `PUT`** | Tự cắt chunk **8 MiB** (tối đa **32 MiB**), gửi song song 4-16 luồng (`<= 16`). WebUI luôn gửi chunk bằng **`POST`**; CLI hỗ trợ `--use-post-chunks`. |
 | **Vượt timeout 100s của Cloudflare** | `POST /commit` ghép file bất đồng bộ (`202 Accepted` + polling `/status`), không bị `HTTP 524`. |
 | **Instant Resume** | Push kiểm tra chunk đã có theo `upload_id`; Pull dùng `HEAD` + `GET Range: bytes=...` (`206 Partial Content`) lưu tiến độ `.part.meta.json`. |
 | **Toàn vẹn 5 lớp** | Kiểm tra SHA-256 từng chunk (`X-Chunk-SHA256`) + toàn file + `os.fsync()` + atomic `os.replace()` + chặn Path Traversal & Tar-Slip. |
@@ -84,13 +84,20 @@ Mặc định tool bỏ qua `.git`, `node_modules`, `__pycache__`, `.venv`, `ven
 
 ---
 
-## 4. Khắc phục sự cố (Mạng nội bộ / Công ty)
+## 4. Vượt Proxy Doanh nghiệp & Khắc phục sự cố
 
-1. **`cloudflared` treo hoặc timeout khi mở tunnel:** Do firewall công ty chặn **UDP port 7844** (QUIC). Tool mặc định ép `--protocol http2` để chạy qua **TCP 7844**. Kiểm tra mạng bằng `cloudflared tunnel diag`.
-2. **Mạng đi qua Corporate `HTTP_PROXY` / `HTTPS_PROXY`:** [tunnels.py](bridge/tunnels.py) tự động thêm `127.0.0.1,localhost` vào `NO_PROXY` để `cloudflared` không đẩy traffic nội bộ qua proxy công ty.
-3. **Công ty bật SSL Inspection (MITM):** Nếu proxy giải mã TLS trên port 7844, cần cài Root CA nội bộ vào trust store hệ điều hành hoặc nhờ IT ngoại lệ `*.argotunnel.com` và `*.cftunnel.com`.
-4. **Lỗi DNS ở 2-3 giây đầu của Quick Tunnel:** Subdomain `*.trycloudflare.com` mới tạo cần 1-3 giây để cập nhật DNS; `BridgeClient` tự retry với exponential backoff.
-5. **Chưa cài `cloudflared` / `ngrok`:** `run.py` cho phép chạy chế độ nội bộ (`none`) để truyền file nhanh qua mạng LAN / `localhost`.
+1. **Máy trong bị chặn `cloudflared` (cổng 7844) hoặc nhiều lớp proxy:**
+   - Mở Cloudflare Tunnel trên **Máy ngoài (`outer`)** làm Host; **Máy trong (`inner`)** chỉ cần gọi ra ngoài qua HTTPS (port `443`) bằng `run.py` / `bridge_cli.py` hoặc mở thẳng trình duyệt WebUI — không cần cài `cloudflared` trên máy trong.
+2. **Proxy công ty chặn HTTP `PUT`:**
+   - Trình duyệt WebUI mặc định gửi chunk qua **`POST`**.
+   - Với CLI (`run.py` hoặc `bridge_cli.py`), thêm cờ `--use-post-chunks`.
+3. **Proxy yêu cầu xác thực (`HTTPS_PROXY` / PAC / NTLM / Kerberos):**
+   - Hỗ trợ `HTTPS_PROXY=http://user:pass@proxy:port` (tự gửi `Proxy-Authorization: Basic`).
+   - Nếu máy trong dùng proxy **PAC / NTLM / Kerberos**, mở thẳng Share URL trên **Chrome/Edge** để trình duyệt tự xác thực proxy và upload/download trực tiếp.
+4. **Công ty bật SSL Inspection (MITM):**
+   - Dùng `--ca-bundle /path/to/corp-root-ca.pem` (hoặc biến môi trường `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE`), hoặc `--insecure` khi debug nội bộ. Nếu proxy giải mã trên port `7844`, cần cài Root CA vào trust store hoặc ngoại lệ `*.argotunnel.com`, `*.cftunnel.com`.
+5. **`cloudflared` treo hoặc timeout khi mở tunnel:** Do firewall chặn **UDP port 7844** (QUIC). Tool mặc định ép `--protocol http2` (TCP `7844`) và tự thêm `127.0.0.1,localhost` vào `NO_PROXY`. Kiểm tra mạng bằng `cloudflared tunnel diag`.
+6. **Lỗi DNS ở 2-3 giây đầu của Quick Tunnel / Chưa cài tunnel CLI:** Subdomain `*.trycloudflare.com` cần 1-3 giây cập nhật DNS (`BridgeClient` tự retry với exponential backoff); nếu chưa cài `cloudflared` hoặc `ngrok`, `run.py` hỗ trợ chạy chế độ nội bộ (`none`) qua mạng LAN / `localhost`.
 
 ---
 
@@ -115,10 +122,10 @@ python3 bridge_cli.py doctor
 # Mở server với tham số tường minh
 python3 bridge_cli.py serve --role inner --dir ./share_dir --secret "mat-khau-manh"
 
-# Kéo đồng bộ thư mục bằng Share URL hoặc invite token
+# Kéo đồng bộ thư mục bằng Share URL hoặc invite token (thêm --use-post-chunks nếu proxy chặn PUT)
 python3 bridge_cli.py sync --peer "https://.../#key=..." --role outer --dir ./local_sync --direction pull
-python3 bridge_cli.py push --peer "https://.../#key=..." --role outer --src ./archive_5gb.tar --workers 6
-python3 bridge_cli.py pull --peer "https://.../#key=..." --role outer --remote-path model.bin --dst ./model.bin
+python3 bridge_cli.py push --peer "https://.../#key=..." --role outer --src ./archive_5gb.tar --workers 6 --use-post-chunks
+python3 bridge_cli.py pull --peer "https://.../#key=..." --role outer --remote-path model.bin --dst ./model.bin --ca-bundle ./corp-root-ca.pem
 ```
 
 ### Chạy kiểm thử
